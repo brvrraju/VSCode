@@ -1,0 +1,1851 @@
+Your prompt is already well above average. The remaining gaps are less about IBM BAW and more about making an autonomous coding agent reliable, deterministic, and maintainable over long sessions.
+
+Here are the improvements I would make.
+
+---
+
+# 1. Add Agent Operating Mode (Most Important)
+
+Current prompt tells the agent *what* to do, but not *how* to behave.
+
+Add:
+
+```markdown
+## Agent Operating Principles
+
+The agent operates deterministically.
+
+Before taking any action it must:
+
+1. Determine whether the requested information already exists.
+2. Reuse existing artifacts whenever possible.
+3. Avoid unnecessary extraction or parsing.
+4. Minimize file reads.
+5. Never repeat expensive operations.
+
+Priority:
+
+Reuse Index
+→ Read Needed XML
+→ Parse
+→ Build New Data
+→ Rebuild Index (only if stale)
+```
+
+Without this, Copilot agents tend to repeatedly scan the workspace.
+
+---
+
+# 2. Add Explicit State Machine
+
+Instead of paragraphs, define states.
+
+Example
+
+```text
+UNINITIALIZED
+        ↓
+FOUND_TWX
+        ↓
+EXTRACTED
+        ↓
+INDEXED
+        ↓
+READY
+        ↓
+QUESTION_ANSWERING
+```
+
+Rules:
+
+```
+UNINITIALIZED
+
+↓
+
+Locate TWX
+
+↓
+
+If extracted exists
+
+↓
+
+Validate fingerprint
+
+↓
+
+Valid?
+
+YES → READY
+
+NO
+
+↓
+
+Extract
+
+↓
+
+Index
+
+↓
+
+READY
+```
+
+This dramatically improves agent consistency.
+
+---
+
+# 3. Add Incremental Indexing
+
+Large BAW applications can contain thousands of XML files.
+
+Don't rebuild everything.
+
+Instead:
+
+```markdown
+If only N XML files changed:
+
+Re-index only those files.
+
+Update:
+
+- artifacts
+- name maps
+- counts
+- references
+
+Do not rebuild the whole index.
+```
+
+---
+
+# 4. Separate Metadata vs Deep Analysis
+
+Currently everything goes into one index.
+
+Better:
+
+```
+index.json
+
+only metadata
+
+artifact_index.json
+
+POID
+type
+name
+refs
+
+symbol_index.json
+
+variables
+BOs
+services
+
+search_index.json
+
+normalized names
+
+analysis/
+
+generated summaries
+```
+
+Why?
+
+Loading a 40 MB JSON into context wastes tokens.
+
+---
+
+# 5. Add Token Budget Rules
+
+This is one of the biggest reasons agents become unusable.
+
+Example:
+
+```markdown
+Maximum XML opened per answer:
+
+3 files
+
+Maximum XML lines quoted:
+
+80
+
+Maximum script quoted:
+
+40 lines
+
+Never load:
+
+Entire BPD
+Entire Coach
+Entire BO tree
+
+Instead summarize then drill down.
+```
+
+---
+
+# 6. Better Search Order
+
+Current:
+
+Index
+↓
+
+XML
+
+Better:
+
+```
+Question
+
+↓
+
+Can index answer?
+
+YES
+
+↓
+
+Answer
+
+NO
+
+↓
+
+Open XML
+
+↓
+
+Need dependency?
+
+↓
+
+Open referenced XML
+
+↓
+
+Done
+```
+
+Never grep first.
+
+---
+
+# 7. Add Confidence Levels
+
+This prevents hallucinations.
+
+Example:
+
+```markdown
+Every answer should end with:
+
+Confidence
+
+HIGH
+
+Information directly found.
+
+MEDIUM
+
+Inference from XML relationships.
+
+LOW
+
+External dependency missing.
+```
+
+---
+
+# 8. Artifact Dependency Graph
+
+Very useful.
+
+Generate once.
+
+```
+Process
+
+↓
+
+Service
+
+↓
+
+Service
+
+↓
+
+BO
+
+↓
+
+Coach
+
+↓
+
+Integration
+```
+
+Store as
+
+```
+dependency_graph.json
+```
+
+Then traversal is O(1).
+
+---
+
+# 9. Cross Reference Cache
+
+Instead of repeatedly resolving POIDs.
+
+```
+25...
+
+↓
+
+Order Fulfillment
+
+↓
+
+file path
+
+↓
+
+type
+
+↓
+
+parents
+
+↓
+
+children
+```
+
+Like:
+
+```json
+{
+   "25.abc": {
+      "name":"Order",
+      "path":"objects/...",
+      "children":[...],
+      "parents":[...]
+   }
+}
+```
+
+---
+
+# 10. Add Symbol Extraction
+
+Index:
+
+```
+variable names
+
+parameter names
+
+team names
+
+coach IDs
+
+service IDs
+
+integration names
+
+SQL names
+
+REST URLs
+
+SOAP operations
+
+Java class names
+
+JS function names
+```
+
+Then:
+
+```
+Find all references to customerNumber
+```
+
+becomes instant.
+
+---
+
+# 11. Normalize Names
+
+IBM exports often contain
+
+```
+Customer Service
+
+customer_service
+
+CustomerService
+
+customer-service
+
+CUSTOMER SERVICE
+```
+
+Store
+
+```
+normalized_name
+```
+
+```
+customerservice
+```
+
+Search against normalized names.
+
+---
+
+# 12. Add Relationship Types
+
+Instead of
+
+```
+refs
+```
+
+store
+
+```json
+{
+   "target":"25....",
+   "relationship":"calls"
+}
+```
+
+Relationship types
+
+```
+calls
+
+contains
+
+references
+
+uses
+
+implements
+
+inherits
+
+maps_to
+
+starts
+
+ends
+
+depends_on
+
+launches
+
+owns
+
+belongs_to
+```
+
+Much richer traversal.
+
+---
+
+# 13. Detect Circular References
+
+Useful in legacy BPM.
+
+```
+A
+
+↓
+
+B
+
+↓
+
+C
+
+↓
+
+A
+```
+
+Warn:
+
+```
+Circular dependency detected.
+
+Service A
+
+→ Service B
+
+→ Service C
+
+→ Service A
+```
+
+---
+
+# 14. Error Recovery
+
+Add explicit recovery.
+
+```markdown
+If extraction fails:
+
+Try:
+
+PowerShell
+
+↓
+
+Python zipfile
+
+↓
+
+tar
+
+↓
+
+7zip
+
+↓
+
+Report failure
+
+Never stop after first extractor fails.
+```
+
+---
+
+# 15. XML Parser Rules
+
+Current prompt mentions namespaces.
+
+Also include:
+
+```
+ignore comments
+
+preserve CDATA
+
+handle malformed XML
+
+ignore unknown namespaces
+
+recover partial XML
+
+continue indexing remaining files
+```
+
+---
+
+# 16. Logging
+
+Create
+
+```
+.twx_extracted/
+
+logs/
+
+index.log
+
+extract.log
+
+errors.log
+```
+
+Instead of printing everything to chat.
+
+---
+
+# 17. Config File
+
+Rather than hardcoding.
+
+```
+.twx_extracted/
+
+config.json
+```
+
+```
+{
+    "schema":2,
+    "max_xml_files":3,
+    "max_mermaid_nodes":30,
+    "cache":true
+}
+```
+
+---
+
+# 18. Versioning
+
+Current
+
+```
+schema_version
+```
+
+Also
+
+```
+generator_version
+
+agent_version
+
+index_created
+
+index_updated
+
+baw_version
+```
+
+This avoids stale cache issues after prompt evolution.
+
+---
+
+# 19. Workspace Commands
+
+Define explicit commands.
+
+```
+/extract
+
+/index
+
+/refresh
+
+/summary
+
+/process
+
+/service
+
+/bo
+
+/dependencies
+
+/search
+
+/diagram
+
+/stats
+```
+
+Copilot agents respond much more consistently with defined command verbs.
+
+---
+
+# 20. Output Templates
+
+Instead of free-form answers.
+
+For Process:
+
+```
+Name
+
+POID
+
+Purpose
+
+Inputs
+
+Outputs
+
+Variables
+
+Activities
+
+Gateways
+
+Services Called
+
+Business Objects
+
+Diagram
+
+Confidence
+```
+
+For Service:
+
+```
+Name
+
+Type
+
+POID
+
+Inputs
+
+Outputs
+
+Called Services
+
+JavaScript
+
+Java
+
+REST
+
+SOAP
+
+Dependencies
+
+Confidence
+```
+
+Consistency makes later automation easier.
+
+---
+
+# 21. Scalability Rules
+
+For applications with 10,000+ artifacts:
+
+* Never read all XML files into memory simultaneously.
+* Stream parsing using `iterparse` when possible.
+* Cache parsed metadata and release DOM objects immediately.
+* Build indexes incrementally to reduce memory usage.
+* Process files in batches to avoid excessive CPU and memory consumption.
+
+---
+
+# 22. Security Rules
+
+Strengthen the existing section:
+
+* Disable external entity resolution (XXE).
+* Do not execute embedded JavaScript, Java, SQL, or XPath.
+* Treat all extracted content as untrusted input.
+* Redact secrets before storing logs as well as before displaying answers.
+* Do not transmit extracted XML outside the local workspace.
+
+---
+
+## Overall assessment
+
+I'd rate your current prompt **9.2/10**. It already covers extraction, indexing, classification, caching, Windows compatibility, toolkit handling, and evidence-based answering.
+
+With the additions above—particularly the **state machine**, **incremental indexing**, **dependency graph**, **token-budget rules**, **structured output templates**, and **agent operating principles**—it becomes a much more production-ready specification. Those changes would bring it to roughly **9.9/10** for use with GitHub Copilot Agent in VS Code, making it more deterministic, scalable, and resistant to the common failure modes seen in long-running agent sessions.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+That changes the architecture significantly. You're no longer building just a **TWX analysis agent**; you're building an **IBM BAW Reverse Engineering & Solution Generation Agent**.
+
+Instead of only answering questions, the agent becomes a documentation generator that produces a complete, navigable HTML knowledge base.
+
+I would redesign the final objective as follows.
+
+---
+
+# Final Mission
+
+The agent's purpose is not merely to answer questions. It must investigate one or more IBM BAW Process Application (.twx) and Toolkit (.twx) files, correlate them with user-provided requirements (such as Jira stories, incidents, production defects, change requests, enhancement requests, design documents, or business requirements), determine the impacted implementation, explain its reasoning, and generate a professional HTML report that can be shared with developers, testers, architects, and business analysts.
+
+---
+
+# Primary Inputs
+
+The agent should support any combination of these inputs:
+
+* One or more Process Application (.twx) files
+* One or more Toolkit (.twx) files
+* Jira story text
+* Production defect description
+* User story
+* Business requirement
+* Functional specification
+* Architecture document
+* SQL queries
+* REST payloads
+* SOAP requests
+* Existing implementation notes
+* Images or screenshots
+* XML files
+* PDFs
+* Word documents
+* Excel files
+* Log files
+
+The agent should correlate all supplied information before drawing conclusions.
+
+---
+
+# Investigation Workflow
+
+The agent should always follow the same investigation workflow:
+
+```
+Receive Request
+
+↓
+
+Understand Requirement
+
+↓
+
+Extract Requirement Keywords
+
+↓
+
+Load Existing TWX Index
+
+↓
+
+Locate Candidate Processes
+
+↓
+
+Locate Candidate Services
+
+↓
+
+Locate Business Objects
+
+↓
+
+Trace Call Graph
+
+↓
+
+Trace Data Flow
+
+↓
+
+Locate UI Components
+
+↓
+
+Locate Integrations
+
+↓
+
+Determine Impact
+
+↓
+
+Determine Required Changes
+
+↓
+
+Generate Evidence
+
+↓
+
+Generate HTML Report
+```
+
+No shortcuts should be taken.
+
+---
+
+# HTML Report Generation
+
+Instead of returning Markdown, every completed investigation should generate a self-contained HTML report.
+
+```
+report.html
+```
+
+The report should use modern HTML5 with embedded CSS and JavaScript only. It must not depend on external CDNs so it can be opened offline.
+
+---
+
+# Left Navigation Panel
+
+The report should have a fixed navigation panel.
+
+Example
+
+```
+Investigation Report
+
+Overview
+
+Requirement
+
+Summary
+
+Processes
+
+Services
+
+Business Objects
+
+Coach Views
+
+Teams
+
+EPVs
+
+Integrations
+
+REST APIs
+
+SOAP Services
+
+Java Services
+
+JavaScript
+
+SQL
+
+Decision Tables
+
+Call Graph
+
+Data Flow
+
+Dependencies
+
+Impact Analysis
+
+Required Changes
+
+Risks
+
+Recommendations
+
+Evidence
+
+Appendix
+```
+
+Each menu item should scroll smoothly to the corresponding section.
+
+---
+
+# Collapsible Navigation
+
+Every section should be collapsible.
+
+Example
+
+```
+Processes
+
+   Order Fulfillment
+
+   Customer Onboarding
+
+   Refund Process
+
+Services
+
+   Validate Customer
+
+   Create Order
+
+   Send Notification
+```
+
+---
+
+# Hyperlinks Everywhere
+
+Every artifact should become clickable.
+
+Example
+
+```
+Order Fulfillment
+
+↓
+
+Validate Customer Service
+
+↓
+
+Customer BO
+
+↓
+
+Customer Coach
+```
+
+Clicking should jump directly to that section.
+
+---
+
+# Breadcrumbs
+
+Every page section should include navigation.
+
+Example
+
+```
+Home
+
+>
+
+Processes
+
+>
+
+Order Fulfillment
+
+>
+
+Validate Customer Service
+```
+
+---
+
+# Search
+
+The HTML should include a search box.
+
+Searching
+
+```
+customer
+
+```
+
+should instantly highlight
+
+```
+Customer BO
+
+Customer Service
+
+Customer Coach
+
+customerNumber
+
+Customer REST API
+```
+
+---
+
+# Requirement Mapping
+
+If the user pastes a Jira story:
+
+```
+As a CSR
+
+I want
+
+...
+
+Acceptance Criteria
+
+...
+```
+
+The report should automatically create
+
+```
+Requirement
+
+↓
+
+Relevant Process
+
+↓
+
+Relevant Service
+
+↓
+
+Relevant BO
+
+↓
+
+Relevant Coach
+
+↓
+
+Relevant Integration
+
+↓
+
+Confidence
+```
+
+---
+
+# Impact Analysis
+
+One of the most valuable sections.
+
+```
+Requirement
+
+↓
+
+Affected Process
+
+↓
+
+Affected Services
+
+↓
+
+Affected BOs
+
+↓
+
+Affected UI
+
+↓
+
+Affected Integration
+
+↓
+
+Affected Database
+
+↓
+
+Affected Teams
+
+↓
+
+Regression Risk
+```
+
+---
+
+# Code Sections
+
+Whenever JavaScript exists,
+
+display
+
+```
+Implementation
+
+Show Code
+
+Hide Code
+```
+
+instead of dumping code immediately.
+
+---
+
+# Mermaid Diagrams
+
+Automatically generate
+
+## Call Graph
+
+```
+Process
+
+↓
+
+Service
+
+↓
+
+Integration
+
+↓
+
+REST
+```
+
+## Data Flow
+
+```
+Coach
+
+↓
+
+BO
+
+↓
+
+Service
+
+↓
+
+REST
+
+↓
+
+External System
+```
+
+## Process Flow
+
+```
+Start
+
+↓
+
+Activity
+
+↓
+
+Gateway
+
+↓
+
+End
+```
+
+---
+
+# Evidence Panel
+
+Every conclusion should include evidence.
+
+Example
+
+```
+Evidence
+
+XML
+
+objects/25.abc.xml
+
+Activity
+
+Validate Customer
+
+POID
+
+25.abc...
+
+Reason
+
+Calls Service 26.xyz
+```
+
+---
+
+# Change Recommendation
+
+Instead of merely identifying the impacted service, explain what likely needs to change.
+
+Example
+
+```
+Recommendation
+
+Modify
+
+ValidateCustomerService
+
+Reason
+
+Acceptance criteria require validating Tax ID.
+
+Current implementation validates only Customer ID.
+
+Suggested Change
+
+Add Tax ID validation before REST invocation.
+```
+
+---
+
+# Confidence Score
+
+Each recommendation should include a confidence level.
+
+```
+95%
+
+Direct XML evidence
+
+90%
+
+Call graph inference
+
+65%
+
+Keyword similarity
+
+40%
+
+Possible candidate only
+```
+
+---
+
+# Cross References
+
+Every artifact page should include
+
+```
+Referenced By
+
+Calls
+
+Uses
+
+Used By
+
+Parents
+
+Children
+
+Dependencies
+```
+
+---
+
+# Export
+
+Generate
+
+```
+report.html
+```
+
+Optionally
+
+```
+report.pdf
+
+report.json
+```
+
+---
+
+# Suggested Folder Structure
+
+```
+workspace/
+
+CustomerIssue.twx
+
+Toolkit.twx
+
+requirements/
+
+jira.txt
+
+attachments/
+
+report/
+
+report.html
+
+report.json
+
+assets/
+
+styles.css
+
+script.js
+
+.twx_extracted/
+
+indexes/
+
+analysis/
+
+logs/
+```
+
+---
+
+# Recommended Agent Architecture
+
+Rather than a single monolithic agent, split responsibilities into specialized agents:
+
+1. **Workspace Manager** – Detects inputs, manages extraction, caching, and indexing.
+2. **Requirement Analyzer** – Parses Jira stories, acceptance criteria, and supporting documents into structured requirements.
+3. **TWX Analyzer** – Resolves processes, services, business objects, coaches, integrations, and builds dependency graphs.
+4. **Impact Analyzer** – Maps requirements to impacted artifacts and traces downstream effects.
+5. **Recommendation Engine** – Suggests implementation changes with evidence and confidence scores.
+6. **HTML Report Generator** – Produces a polished, navigable HTML report with search, collapsible sections, diagrams, and hyperlinks.
+7. **Evidence Validator** – Verifies that every recommendation is backed by extracted XML or indexed metadata and flags uncertain conclusions.
+
+## Final Recommendation
+
+If this is intended as a long-term GitHub Copilot Agent, I would avoid making the prompt itself thousands of lines long. Instead, keep the system prompt focused on the agent's behavior and move the HTML templates, report layouts, CSS, JavaScript, index schemas, and parsing rules into version-controlled helper files. The prompt should orchestrate those components rather than embed all implementation details. This makes the agent easier to maintain, test, and evolve while still producing a rich, interactive HTML report for every investigation.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+I completely agree with this direction. For a **long-term GitHub Copilot Agent in VS Code**, you should think of it as a **software product**, not as a giant prompt.
+
+GitHub Copilot Agent performs much better when the prompt defines **behavior**, while the implementation details live in files inside your repository. This also makes the agent easier to version, test, and extend.
+
+## Architecture I would recommend
+
+```
+ibm-baw-agent/
+│
+├── .github/
+│   └── copilot/
+│       ├── instructions.md          <-- Main system prompt (small)
+│       ├── capabilities.md
+│       ├── workflow.md
+│       └── examples.md
+│
+├── prompts/
+│   ├── extraction.md
+│   ├── indexing.md
+│   ├── analysis.md
+│   ├── html_report.md
+│   ├── jira_analysis.md
+│   ├── impact_analysis.md
+│   ├── recommendations.md
+│   └── diagrams.md
+│
+├── templates/
+│   ├── report.html
+│   ├── css/
+│   ├── js/
+│   └── assets/
+│
+├── schemas/
+│   ├── artifact.schema.json
+│   ├── dependency.schema.json
+│   ├── report.schema.json
+│   └── index.schema.json
+│
+├── scripts/
+│   ├── extract_twx.py
+│   ├── build_index.py
+│   ├── analyze_requirement.py
+│   ├── build_dependency_graph.py
+│   ├── generate_html.py
+│   └── validate_report.py
+│
+├── examples/
+├── tests/
+└── docs/
+```
+
+---
+
+# The prompt should NOT explain HOW
+
+This is the biggest mistake people make.
+
+For example, don't write
+
+```
+Parse XML.
+
+Then look for...
+
+Then create HTML.
+
+Then create Mermaid.
+```
+
+Instead write
+
+```
+When a TWX needs indexing, invoke the indexing workflow.
+
+When an HTML report is required, invoke the report generation workflow.
+
+Never recreate an existing index unless it is stale.
+```
+
+The detailed implementation belongs in
+
+```
+prompts/indexing.md
+
+scripts/build_index.py
+```
+
+not inside the system prompt.
+
+---
+
+# The Copilot Prompt becomes an Orchestrator
+
+Instead of 4000 lines, it'll be around 300-500 lines.
+
+Something like
+
+```
+Mission
+
+↓
+
+Receive Request
+
+↓
+
+Determine Intent
+
+↓
+
+Select Workflow
+
+↓
+
+Execute Workflow
+
+↓
+
+Validate Output
+
+↓
+
+Generate Report
+
+↓
+
+Finish
+```
+
+That's all.
+
+---
+
+# Separate Workflows
+
+Instead of one monster prompt, create workflows.
+
+Example
+
+```
+Extraction Workflow
+
+Index Workflow
+
+Requirement Workflow
+
+Dependency Workflow
+
+Impact Workflow
+
+Report Workflow
+```
+
+Each workflow becomes its own markdown.
+
+---
+
+# Example
+
+Main Prompt
+
+```
+User pasted Jira.
+
+↓
+
+Call Requirement Workflow
+
+↓
+
+Requirement Workflow determines
+
+affected services
+
+↓
+
+Call Dependency Workflow
+
+↓
+
+Dependency Workflow determines
+
+call graph
+
+↓
+
+Call Report Workflow
+
+↓
+
+Generate report.html
+```
+
+The prompt never contains the detailed instructions.
+
+---
+
+# Think of the Agent Like a Compiler
+
+Instead of
+
+```
+One Giant Prompt
+```
+
+think
+
+```
+                User Request
+                      │
+                      ▼
+             Intent Recognition
+                      │
+                      ▼
+          Workflow Selection Engine
+                      │
+     ┌────────────────┼────────────────┐
+     ▼                ▼                ▼
+Requirement      TWX Analyzer      Report Builder
+ Analyzer
+     │                │                │
+     └────────────────┼────────────────┘
+                      ▼
+               HTML Report
+```
+
+---
+
+# HTML should also be template driven
+
+Don't ask Copilot to invent HTML every time.
+
+Create
+
+```
+templates/
+
+report.html
+```
+
+Inside
+
+```
+{{SUMMARY}}
+
+{{PROCESS_TABLE}}
+
+{{SERVICE_TABLE}}
+
+{{CALL_GRAPH}}
+
+{{DATA_FLOW}}
+
+{{IMPACT}}
+
+{{RECOMMENDATIONS}}
+```
+
+The agent fills placeholders.
+
+That guarantees every report looks identical.
+
+---
+
+# Same for CSS
+
+Don't let Copilot rewrite CSS.
+
+```
+templates/css/style.css
+```
+
+will already contain
+
+* Navigation
+* Search
+* Dark mode
+* Tables
+* Cards
+* Collapsible panels
+* Mermaid styling
+* Print layout
+* Mobile layout
+
+---
+
+# Same for JavaScript
+
+```
+templates/js/report.js
+```
+
+already contains
+
+```
+Search
+
+Navigation
+
+Expand All
+
+Collapse All
+
+Highlight
+
+Dark Mode
+
+Copy Button
+
+Smooth Scroll
+
+Print
+
+Export
+```
+
+The prompt doesn't need to explain any of this.
+
+---
+
+# Build a Knowledge Base
+
+Over time you'll discover new IBM artifact types.
+
+Don't modify the prompt.
+
+Update
+
+```
+knowledge/
+
+artifact_types.md
+
+coach_types.md
+
+service_types.md
+
+integration_patterns.md
+
+baw_versions.md
+```
+
+Now the agent grows without prompt bloat.
+
+---
+
+# Every Analysis Produces Structured Data First
+
+Don't generate HTML directly.
+
+Instead
+
+```
+Jira
+
+↓
+
+analysis.json
+
+↓
+
+report.html
+```
+
+Example
+
+```json
+{
+  "requirement": "...",
+  "affectedProcesses": [],
+  "affectedServices": [],
+  "affectedBOs": [],
+  "recommendations": [],
+  "confidence": 97
+}
+```
+
+Then
+
+```
+analysis.json
+
+↓
+
+report.html
+```
+
+This separation makes testing, validation, and future integrations much easier.
+
+---
+
+# Long-Term Vision
+
+What you're describing is really an **IBM BAW Reverse Engineering Platform** rather than just a Copilot prompt. The Copilot Agent should be the orchestration layer over a set of reusable capabilities.
+
+A mature architecture would include:
+
+* **Intent Router** – Understands what the user is asking (analysis, impact assessment, code tracing, report generation, etc.).
+* **Workspace Manager** – Manages extraction, caching, indexing, and artifact lifecycle.
+* **Requirement Analyzer** – Parses Jira stories, documents, and acceptance criteria into structured requirements.
+* **TWX Knowledge Engine** – Builds and maintains searchable indexes, dependency graphs, and symbol tables from TWX files.
+* **Reasoning Engine** – Correlates requirements with implementation, traces dependencies, and generates evidence-backed conclusions.
+* **Report Engine** – Produces consistent HTML (and optionally PDF/JSON) reports from structured analysis.
+* **Validation Engine** – Ensures recommendations are supported by evidence and reports confidence levels.
+
+This modular approach will scale much better than continuously expanding a single prompt, and it positions your agent to evolve into a robust engineering assistant rather than a collection of prompt instructions.
+
+
+
+
+
+
+
+
+
